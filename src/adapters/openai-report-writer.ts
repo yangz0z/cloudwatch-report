@@ -59,14 +59,16 @@ export class OpenAiReportWriter implements ReportWriter {
         actions: incident.recommendedActions, confidence: incident.confidence
       };
       const causes = grounded.likelyCauses.join(", ");
-      const unknowns = report.unknowns.length > 0 ? `\n*추가 확인*  ${report.unknowns.join(", ")}` : "";
       const summary = `동일한 구조화 오류 *${incident.count}건* 발생`;
-      return `*${label} · ${incident.service} · ${incident.operation} 오류*\n\n> ${summary}\n\n` +
-        `*문제*  ${grounded.problem}\n` +
-        `*요청 경로*  \`${incident.endpoint}\`\n` +
-        `*7일 기준*  ${incident.isNewInSevenDayWindow ? "신규 오류 (이전 7일 0건)" : `일평균 ${incident.baselineDailyAverage}건 / 기준 대비 ${incident.increaseRatio}배`}\n` +
-        `*예측 원인*  ${causes} _(${grounded.confidence})_\n*사용자 영향*  ${grounded.impact}\n` +
-        `*권장 조치*  ${grounded.actions.join(", ")}${unknowns}\n\n_근거: 동일한 구조화 오류 ${report.eventCount}건_`;
+      const endpoint = incident.endpoint === "/redacted" ? "식별 불가" : `\`${incident.endpoint}\``;
+      const details = [summary, "", `*문제*  ${grounded.problem}`, `*요청 경로*  ${endpoint}`,
+        `*7일 기준*  ${incident.isNewInSevenDayWindow ? "신규 오류 (이전 7일 0건)" : `일평균 ${incident.baselineDailyAverage}건 / 기준 대비 ${incident.increaseRatio}배`}`,
+        `*예측 원인*  ${causes} _(${grounded.confidence})_`, `*사용자 영향*  ${grounded.impact}`,
+        `*권장 조치*  ${grounded.actions.join(", ")}`,
+        ...(report.unknowns.length > 0 ? [`*추가 확인*  ${report.unknowns.join(", ")}`] : [])]
+        .map((line) => `> ${line}`).join("\n");
+      return `*${label} · ${incident.service} · ${incident.operation} 오류*\n\n${details}\n\n` +
+        `_근거: 동일한 구조화 오류 ${report.eventCount}건_`;
     });
   }
 }

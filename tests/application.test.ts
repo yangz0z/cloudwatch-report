@@ -26,7 +26,9 @@ describe("일일 리포트 유스케이스", () => {
     expect(dependencies.publisher.publish.mock.calls[0]?.[0]).toContain("> *요약*");
     expect(dependencies.publisher.publish.mock.calls[0]?.[0]).toContain("*🚨 Critical · example-service · read_items 오류*");
     expect(dependencies.publisher.publish.mock.calls[0]?.[0]).toContain("> 전날 동일 오류 *42건* 발생");
-    expect(dependencies.publisher.publish.mock.calls[0]?.[0]).toContain("*요청 경로*  `/v1/items`");
+    expect(dependencies.publisher.publish.mock.calls[0]?.[0]).toContain("> *요청 경로*  `/v1/items`");
+    expect(dependencies.publisher.publish.mock.calls[0]?.[0]).toContain("> *문제*  QUERY_TIMEOUT 오류 발생");
+    expect(dependencies.publisher.publish.mock.calls[0]?.[0]).toContain("> *권장 조치*  관련 로그와 최근 변경 사항 확인");
     const diagnostic = JSON.parse(String(warning.mock.calls[0]?.[0]));
     expect(diagnostic).toMatchObject({ event: "openai_report_fallback", reportDate: "2030-01-14",
       fallbackCount: 1, reason: "unknown", errorName: "Error" });
@@ -44,6 +46,17 @@ describe("일일 리포트 유스케이스", () => {
     await generateDailyReport({ reportDate: "2030-01-14" }, dependencies);
     await generateDailyReport({ reportDate: "2030-01-14" }, dependencies);
     expect(dependencies.publisher.publish).toHaveBeenCalledTimes(2);
+  });
+  it("식별할 수 없는 요청 경로를 안전한 문구로 표시", async () => {
+    const dependencies = base();
+    dependencies.logsReader.readEvents.mockResolvedValue([{ ...aggregate, endpoint: "/redacted" }]);
+    dependencies.reportWriter.write.mockRejectedValue(new Error("fallback"));
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    await generateDailyReport({ reportDate: "2030-01-14" }, dependencies);
+    const text = dependencies.publisher.publish.mock.calls[0]?.[0];
+    expect(text).toContain("> *요청 경로*  식별 불가");
+    expect(text).not.toContain("`/redacted`");
+    warning.mockRestore();
   });
   it("선별된 상위 3건을 AI에 한 번만 전달", async () => {
     const dependencies = base();
