@@ -8,7 +8,7 @@ AWS CloudWatch Logs의 구조화된 오류를 매일 집계하고, 결정적 규
 
 1. EventBridge Scheduler가 매일 09:00 KST에 Lambda 실행
 2. Logs Insights가 전날과 직전 7일의 구조화된 `ERROR`·`FATAL` 이벤트를 안전한 필드로만 집계
-3. `service + provider + operation + endpoint + errorCode`별 Incident와 7일 일평균 생성
+3. `service + category + provider + operation + endpoint + errorCode + httpStatus`별 Incident와 7일 일평균 생성
 4. Fatal·고위험 식별자·증가율·빈도를 결정적으로 평가해 상위 3개 선별
 5. SSM 카탈로그, 표준 HTTP 의미 순서로 문제·예측 원인·영향·조치 근거 보강
 6. 상위 3건을 OpenAI Structured Outputs 한 번으로 분석하고 미등록 오류는 보수적 가설로 표시
@@ -18,6 +18,47 @@ AWS CloudWatch Logs의 구조화된 오류를 매일 집계하고, 결정적 규
 일일 선별은 특정 공급자나 오류 코드에 종속되지 않는다. 기본적으로 동일 오류 20건 이상을 Warning으로 보고하며, 7일 일평균보다 3배 이상 증가한 5건 이상의 오류도 Warning으로 올린다. `Fatal`, 7일 평균보다 5배 이상 증가한 10건 이상의 오류, 또는 안전하게 정규화된 식별자에서 데이터 손상·보안·deadlock·spool/quarantine 실패와 같은 고위험 신호가 확인되면 Critical로 판정한다. 고위험 신호·증가율·빈도 점수 순으로 상위 3건만 상세 보고하고, 나머지는 Critical·Warning 후보 수와 제외·후순위 건수로 표시한다. 임계값과 명시적 노이즈 제외는 SSM Detector Rule에서 오류별로 조정할 수 있다. OpenAI는 선별이나 심각도 판정을 하지 않는다. 카탈로그 또는 표준 프로토콜 근거는 변경할 수 없고, 미등록 오류에만 최대 medium confidence의 가설을 제안한다. 분석 지침은 `src/prompts/incident-analysis.instructions.md`에서 관리하며 Lambda 번들에 포함된다.
 
 CloudWatch 원문, stack trace, request/response body, 사용자 식별자 및 credential은 OpenAI나 Slack으로 전달하지 않는다.
+
+## 우선순위 계산 기준
+
+Incident는 아래 항목을 모두 더해 소수 둘째 자리까지 반올림한 `priorityScore` 내림차순으로 정렬한다. 점수가 같으면 발생 건수가 많은 Incident를 먼저 둔다. OpenAI는 이 점수와 상위 3건 선별에 관여하지 않는다.
+
+| 점수 항목 | 가산점 | 판정 기준 |
+|---|---:|---|
+| Fatal | +10,000 | 집계된 동일 Incident 중 `FATAL` 로그가 1건 이상 존재 |
+| 고위험 식별자 | +6,000 | `category + operation + errorCode`에 `fatal`, `panic`, `outofmemory`, `out_of_memory`, `corrupt`, `data_loss`, `deadlock`, `security`, `unauthorized`, `forbidden`, `payment`, `spool_read_failed`, `spool_write_failed`, `quarantine_failed` 중 하나가 독립된 식별자 구간으로 존재 |
+| 최근 7일 신규 | +3,000 | 직전 7일에 동일한 Incident signature가 없음 |
+| 주목 식별자 | +200 | `category + operation + errorCode`에 `exception`, `api_error`, `failure`, `failed` 중 하나가 포함 |
+| 7일 평균 대비 증가율 | `min(증가율, 20) × 100` | `당일 건수 ÷ max(직전 7일 일평균, 1)`, 최대 +2,000 |
+| 발생 빈도 | `log10(당일 건수 + 1) × 20` | 건수가 늘수록 완만하게 증가 |
+| 중요도 | Info +10 / Warning +20 / Critical +30 | 아래 중요도 기준으로 결정 |
+
+계산식은 다음과 같다.
+
+```text
+priorityScore =
+  Fatal 점수
+  + 고위험 식별자 점수
+  + 최근 7일 신규 점수
+  + 주목 식별자 점수
+  + min(7일 평균 대비 증가율, 20) × 100
+  + log10(당일 발생 건수 + 1) × 20
+  + 중요도 점수
+```
+
+중요도는 점수 계산 전에 다음 순서로 결정한다.
+
+| 중요도 | 판정 기준 |
+|---|---|
+| Critical | Fatal, Detector Rule의 Critical 임계값 이상, 10건 이상이면서 7일 평균의 5배 이상, 또는 고위험 식별자 |
+| Warning | 최근 7일 신규, Detector Rule의 Warning 임계값 이상(기본 20건), 5건 이상이면서 7일 평균의 3배 이상, 또는 주목 식별자가 있으면서 5건 이상 |
+| Info | 위 조건에 해당하지 않음 |
+
+최종 리포트는 `Info`와 `excludeFromDailyReport: true`인 Incident를 제외한 뒤 점수가 높은 최대 3건을 선택한다. 단, Fatal은 제외 규칙보다 우선한다.
+
+최근 7일 신규 여부는 자유 형식 메시지가 아니라 `service + category + provider + operation + endpoint + errorCode + httpStatus` signature로 비교한다. 예를 들어 원문 메시지에 SMS 실패가 적혀 있어도 구조화 필드가 평소 발생하던 `http.server.request.completed`로만 기록되면 SMS 실패를 별도 신규 오류로 인식하지 못한다. 중요한 연동 실패는 `error.classification`, `integration.name`, `event.name`에 안정적인 값을 기록해야 한다.
+
+직전 7일 baseline 조회 자체가 실패하면 신규 오류로 단정하지 않으며 신규 +3,000점을 적용하지 않는다. 이 경우 증가율 대신 기본값 1을 사용하고, 현재일의 Fatal·고위험 식별자·절대 빈도 등을 기준으로 계속 선별한다.
 
 ## 기대하는 구조화 로그
 
