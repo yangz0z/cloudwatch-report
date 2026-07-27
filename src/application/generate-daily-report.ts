@@ -24,7 +24,8 @@ export async function generateDailyReport(input: { readonly reportDate: string }
   const summary = `${baselineLabel} · 전체 후보 ${incidents.length}건 / 중요 후보 ${reportable.length}건` +
     `(Critical ${criticalCount}, Warning ${warningCount}) / 상세 알림 ${selected.length}건 / 제외·후순위 ${incidents.length - selected.length}건`;
   if (selected.length === 0) {
-    const text = `✅ ${input.reportDate} CloudWatch 일일 리포트\n구조화된 중요 오류가 탐지되지 않음\n${summary}`;
+    const text = `*✅ ${input.reportDate} CloudWatch 일일 리포트*\n\n` +
+      `> 구조화된 중요 오류가 탐지되지 않음\n> *요약*  ${summary}`;
     await dependencies.publisher.publish(text, input.reportDate);
     return { status: "sent" as const, reportDate: input.reportDate, fallbackCount: 0 };
   }
@@ -42,8 +43,9 @@ export async function generateDailyReport(input: { readonly reportDate: string }
     }));
   }
   const fallbackNotice = fallbackCount > 0
-    ? [`⚠️ AI 분석 실패 — 상위 ${fallbackCount}건을 기본 리포트로 대체`] : [];
-  const text = [`📊 ${input.reportDate} CloudWatch 일일 리포트 — ${summary}`, ...fallbackNotice, ...sections]
+    ? [`> ⚠️ *AI 분석 실패* — 상위 ${fallbackCount}건을 기본 리포트로 대체`] : [];
+  const header = `*📊 ${input.reportDate} CloudWatch 일일 리포트*\n\n> *요약*  ${summary}`;
+  const text = [header, ...fallbackNotice, ...sections]
     .join("\n\n---\n\n").slice(0, 12_000);
   await dependencies.publisher.publish(text, input.reportDate);
   return { status: "sent" as const, reportDate: input.reportDate, fallbackCount };

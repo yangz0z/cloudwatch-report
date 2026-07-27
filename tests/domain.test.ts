@@ -103,10 +103,38 @@ describe("Incident", () => {
   });
   it("고위험 구조화 식별자는 적은 건수도 Critical로 판정", () => {
     const incident = createIncidents("2030-01-14", [{
-      ...event(1), operation: "raw_body.spool_read_failed"
+      ...event(1), operation: "storage.data_loss"
     }], [])[0];
     expect(incident).toMatchObject({ severity: "critical" });
     expect(incident?.selectionReasons).toContain("high_risk_identifier");
+  });
+  it("관측 spool 후속 실패는 전역 고위험으로 판정하지 않음", () => {
+    const incidents = createIncidents("2030-01-14", [
+      { ...event(30), operation: "raw_body.spool_read_failed" },
+      { ...event(30), operation: "raw_body.spool_write_failed", errorCode: "SPOOL_WRITE" },
+      { ...event(30), operation: "raw_body.spool_quarantine_failed", errorCode: "SPOOL_QUARANTINE" }
+    ], []);
+    expect(incidents.every(({ severity }) => severity === "warning")).toBe(true);
+    expect(incidents.every(({ selectionReasons }) => !selectionReasons.includes("high_risk_identifier"))).toBe(true);
+    expect(incidents.every(({ priorityScore }) => priorityScore < 1_000)).toBe(true);
+  });
+  it("실제 raw body 저장 실패는 고위험으로 유지", () => {
+    const incident = createIncidents("2030-01-14", [{ ...event(1), operation: "raw_body.store_failed" }], [])[0];
+    expect(incident).toMatchObject({ severity: "critical" });
+    expect(incident?.selectionReasons).toContain("high_risk_identifier");
+  });
+  it.each([
+    { count: 1, baselineCount: 7, severity: "warning", minimumScore: 2_000, reasons: ["http_5xx"] },
+    { count: 5, baselineCount: 7, severity: "critical", minimumScore: 5_000,
+      reasons: ["http_5xx", "repeated_http_5xx", "critical_http_5xx"] },
+    { count: 20, baselineCount: 140, severity: "critical", minimumScore: 5_000,
+      reasons: ["http_5xx", "repeated_http_5xx", "critical_http_5xx"] }
+  ])("HTTP 5xx $count건을 $severity로 판정", ({ count, baselineCount, severity, minimumScore, reasons }) => {
+    const current = { ...event(count), httpStatus: 500 };
+    const incident = createIncidents("2030-01-14", [current], [], [{ ...current, count: baselineCount }], 7)[0];
+    expect(incident).toMatchObject({ severity });
+    expect(incident!.priorityScore).toBeGreaterThan(minimumScore);
+    expect(incident!.selectionReasons).toEqual(expect.arrayContaining(reasons));
   });
   it("같은 오류 코드라도 범위가 다른 규칙은 적용하지 않음", () => {
     const incident = createIncidents("2030-01-14", [event(7)], [{
@@ -161,5 +189,15 @@ describe("Incident", () => {
     expect(() => createIncidents("2030-01-14", [event(1)], [{
       errorCode: "UPSTREAM_TIMEOUT", knownCause: "<!channel> 확인", recommendedActions: ["확인"]
     }])).toThrow("안전하지 않은 Detector Rule");
+    expect(() => createIncidents("2030-01-14", [event(1)], [{
+      errorCode: "UPSTREAM_TIMEOUT", knownCause: "가상 원인", problem: "<script>문제</script>",
+      likelyCauses: ["sk-example-secret-value"], impact: "가상 영향", recommendedActions: ["확인"]
+    }])).toThrow("안전하지 않은 Detector Rule");
+  });
+  it("안전하게 추출된 긴 controller/action endpoint를 보존", () => {
+    const incident = createIncidents("2030-01-14", [{
+      ...event(1), endpoint: "/Interface/UpdateStoreDeliveryStatusByTracker"
+    }], [])[0];
+    expect(incident?.endpoint).toBe("/Interface/UpdateStoreDeliveryStatusByTracker");
   });
 });

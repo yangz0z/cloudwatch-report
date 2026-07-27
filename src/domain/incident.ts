@@ -51,9 +51,10 @@ export interface Incident extends EventAggregate {
 
 const SAFE_IDENTIFIER = /^[A-Za-z0-9._:-]{1,100}$/;
 const UNSAFE_IDENTIFIER = /(?:ignore.*(?:previous|instruction)|system.*prompt|assistant|@(?:channel|here|everyone)|[0-9a-f]{8}-[0-9a-f-]{27,}|(?:^|[._-])\d{6,}(?:$|[._-])|(?:^|_)[a-z0-9.-]+\.(?:com|net|org|io|co\.kr)(?:$|_)|(?:\d{1,3}\.){3}\d{1,3})/i;
-const CRITICAL_SIGNAL = /(?:^|[._:-])(fatal|panic|outofmemory|out_of_memory|corrupt|data_loss|deadlock|security|unauthorized|forbidden|payment|spool_read_failed|spool_write_failed|quarantine_failed)(?:$|[._:-])/i;
+const CRITICAL_SIGNAL = /(?:^|[._:-])(fatal|panic|outofmemory|out_of_memory|corrupt|data_loss|deadlock|security|unauthorized|forbidden|payment|raw_body[._:-]store_failed)(?:$|[._:-])/i;
 const NOTABLE_SIGNAL = /(exception|api_error|failure|failed)/i;
 const SAFE_ENDPOINT = /^\/[A-Za-z0-9._~!$&'()*+,;=:@%/-]{0,199}$/;
+const SENSITIVE_TEXT = /(?:\b(?:sk-[A-Za-z0-9_-]{8,}|xox[baprs]-[A-Za-z0-9-]{8,}|AKIA[A-Z0-9]{16})\b|\b(?:\d{1,3}\.){3}\d{1,3}\b|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|io|internal|local)\b)/i;
 
 export function createIncidents(
   reportDate: string,
@@ -75,8 +76,9 @@ export function createIncidents(
       (!candidate.operation || candidate.operation === aggregate.operation))
       .sort((left, right) => ruleSpecificity(right) - ruleSpecificity(left))[0];
     if (rule) {
-      assertSafeText(rule.knownCause);
-      rule.recommendedActions.forEach(assertSafeText);
+      [rule.knownCause, rule.problem, rule.impact, ...(rule.likelyCauses ?? []), ...rule.recommendedActions]
+        .filter((value): value is string => value !== undefined)
+        .forEach(assertSafeText);
     }
     const baseline = baselineBySignature.get(signatureKey(aggregate));
     const baselineDailyAverage = baseline ? round(baseline.count / baselineDays) : 0;
@@ -87,21 +89,29 @@ export function createIncidents(
     const identifiers = [aggregate.category, aggregate.operation, aggregate.errorCode].join(".");
     const hasCriticalSignal = CRITICAL_SIGNAL.test(identifiers);
     const hasNotableSignal = NOTABLE_SIGNAL.test(identifiers);
+    const isHttp5xx = aggregate.httpStatus !== undefined && aggregate.httpStatus >= 500;
+    const isRepeatedHttp5xx = isHttp5xx && aggregate.count >= 5;
+    const isCriticalHttp5xx = isHttp5xx && (aggregate.count >= 20 || (aggregate.count >= 5 && increaseRatio >= 3));
     const isCriticalSpike = aggregate.count >= 10 && increaseRatio >= 5;
     const isWarningSpike = aggregate.count >= 5 && increaseRatio >= 3;
     const severity: Severity = aggregate.level === "fatal" || aggregate.count >= criticalThreshold ||
-      isCriticalSpike || hasCriticalSignal ? "critical" : isNewInSevenDayWindow || aggregate.count >= warningThreshold ||
-      isWarningSpike || (hasNotableSignal && aggregate.count >= 5) ? "warning" : "info";
+      isCriticalSpike || hasCriticalSignal || isCriticalHttp5xx ? "critical" : isNewInSevenDayWindow ||
+      isHttp5xx || aggregate.count >= warningThreshold || isWarningSpike ||
+      (hasNotableSignal && aggregate.count >= 5) ? "warning" : "info";
     const selectionReasons = Object.freeze([
       ...(aggregate.level === "fatal" ? ["fatal"] : []),
       ...(hasCriticalSignal ? ["high_risk_identifier"] : []),
+      ...(isHttp5xx ? ["http_5xx"] : []),
+      ...(isRepeatedHttp5xx ? ["repeated_http_5xx"] : []),
+      ...(isCriticalHttp5xx ? ["critical_http_5xx"] : []),
       ...(isNewInSevenDayWindow ? ["new_in_seven_day_window"] : []),
       ...(isCriticalSpike || isWarningSpike ? ["seven_day_spike"] : []),
       ...(aggregate.count >= warningThreshold ? ["high_frequency"] : []),
       ...(hasNotableSignal ? ["notable_identifier"] : [])
     ]);
     const priorityScore = round((aggregate.level === "fatal" ? 10_000 : 0) +
-      (hasCriticalSignal ? 6_000 : 0) + (isNewInSevenDayWindow ? 3_000 : 0) + (hasNotableSignal ? 200 : 0) +
+      (hasCriticalSignal ? 6_000 : 0) + (isHttp5xx ? 2_000 : 0) + (isRepeatedHttp5xx ? 1_000 : 0) +
+      (isCriticalHttp5xx ? 2_000 : 0) + (isNewInSevenDayWindow ? 3_000 : 0) + (hasNotableSignal ? 200 : 0) +
       Math.min(increaseRatio, 20) * 100 + Math.log10(aggregate.count + 1) * 20 + severityRank(severity) * 10);
     const grounding = rule ? {
       problem: rule.problem ?? "분류된 오류 발생",
@@ -187,6 +197,7 @@ function validateAggregate(value: EventAggregate): void {
 }
 
 function normalizeEndpoint(endpoint: string): string {
+  if (/^\/[A-Z][A-Za-z0-9_]{0,63}\/[A-Z][A-Za-z0-9_]{0,63}$/.test(endpoint)) return endpoint;
   return endpoint.split("/").map((segment) => {
     if (/^\d+$/.test(segment) || /^[0-9a-f]{8}-[0-9a-f-]{27,}$/i.test(segment) || segment.length > 24) return ":id";
     return segment;
@@ -195,7 +206,8 @@ function normalizeEndpoint(endpoint: string): string {
 
 function assertSafeText(value: string): void {
   const hasControlCharacter = [...value].some((character) => character.charCodeAt(0) < 32);
-  if (value.length > 300 || /[<>]/.test(value) || hasControlCharacter || /@(channel|here|everyone)/i.test(value)) {
+  if (value.length > 300 || /[<>]/.test(value) || hasControlCharacter || /@(channel|here|everyone)/i.test(value) ||
+      SENSITIVE_TEXT.test(value)) {
     throw new Error("안전하지 않은 Detector Rule 문구");
   }
 }

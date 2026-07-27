@@ -21,7 +21,12 @@ describe("일일 리포트 유스케이스", () => {
     const result = await generateDailyReport({ reportDate: "2030-01-14" }, dependencies);
     expect(result).toMatchObject({ status: "sent", fallbackCount: 1 });
     expect(dependencies.publisher.publish.mock.calls[0]?.[0]).toContain("QUERY_TIMEOUT");
-    expect(dependencies.publisher.publish.mock.calls[0]?.[0]).toContain("AI 분석 실패 — 상위 1건을 기본 리포트로 대체");
+    expect(dependencies.publisher.publish.mock.calls[0]?.[0]).toContain("*AI 분석 실패* — 상위 1건을 기본 리포트로 대체");
+    expect(dependencies.publisher.publish.mock.calls[0]?.[0]).toContain("*📊 2030-01-14 CloudWatch 일일 리포트*");
+    expect(dependencies.publisher.publish.mock.calls[0]?.[0]).toContain("> *요약*");
+    expect(dependencies.publisher.publish.mock.calls[0]?.[0]).toContain("*🚨 Critical · example-service · read_items 오류*");
+    expect(dependencies.publisher.publish.mock.calls[0]?.[0]).toContain("> 전날 동일 오류 *42건* 발생");
+    expect(dependencies.publisher.publish.mock.calls[0]?.[0]).toContain("*요청 경로*  `/v1/items`");
     const diagnostic = JSON.parse(String(warning.mock.calls[0]?.[0]));
     expect(diagnostic).toMatchObject({ event: "openai_report_fallback", reportDate: "2030-01-14",
       fallbackCount: 1, reason: "unknown", errorName: "Error" });

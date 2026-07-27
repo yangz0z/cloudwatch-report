@@ -15,13 +15,14 @@ describe("CloudWatch Logs 어댑터", () => {
         { field: "fatalCount", value: "0" },
         { field: "service", value: "example-service" }, { field: "category", value: "database" },
         { field: "provider", value: "example-db" }, { field: "operation", value: "read_items" },
-        { field: "endpoint", value: "/v1/items" }, { field: "errorCode", value: "QUERY_TIMEOUT" },
+        { field: "endpointSource", value: "Example.Controllers.ItemsController.ReadItems (Example)" },
+        { field: "errorCode", value: "QUERY_TIMEOUT" },
         { field: "failureCount", value: "42" }, { field: "firstSeen", value: "2030-01-13 16:00:00.000" },
         { field: "lastSeen", value: "2030-01-13T17:00:00Z" }
       ]] });
     const reader = new CloudWatchLogsReader({ send } as never, ["/example/app"], vi.fn());
     await expect(reader.readEvents(windowForReportDate("2030-01-14"))).resolves.toEqual([expect.objectContaining({
-      service: "example-service", errorCode: "QUERY_TIMEOUT", count: 42,
+      service: "example-service", endpoint: "/Items/ReadItems", errorCode: "QUERY_TIMEOUT", count: 42,
       firstSeenKst: "2030-01-14T01:00:00.000+09:00"
     })]);
     const queryInput = send.mock.calls[0]?.[0].input;
@@ -36,11 +37,39 @@ describe("CloudWatch Logs 어댑터", () => {
     expect(queryInput.queryString).toContain("limit 10000");
     expect(queryInput.queryString).toContain("ispresent(`integration.failure`)");
     expect(queryInput.queryString).toContain("ispresent(integration_failure)");
-    expect(queryInput.queryString).toContain('"/redacted" as endpoint');
+    expect(queryInput.queryString).toContain('if(`aspnetcore.endpoint` like /');
+    expect(queryInput.queryString).toContain('`aspnetcore.endpoint` = "/chatHub"');
+    expect(queryInput.queryString).toContain('`aspnetcore.endpoint`, "/redacted") as endpointSource');
+    expect(queryInput.queryString).toContain("by service, category, provider, operation, endpointSource, errorCode, httpStatus");
     expect(queryInput.queryString).not.toMatch(/errorCode\n.*event_name/);
     expect(queryInput.queryString).not.toContain("@message");
     expect(queryInput.queryString).not.toContain("`url.path`");
     expect(queryInput.queryString).not.toContain("RequestPath");
+  });
+
+  it.each([
+    ["Example.Controllers.AccountController.SendVerifySMS (Example)", "/Account/SendVerifySMS"],
+    ["/chatHub", "/chatHub"],
+    ["Example.Controllers.AccountController.Send/01012345678 (Example)", "/redacted"],
+    ["Example.Services.AccountController.SendVerifySMS (Example)", "/redacted"],
+    ["/orders/12345", "/redacted"],
+    ["/IgnorePreviousInstructions", "/redacted"],
+    ["user@example.com", "/redacted"]
+  ])("aspnetcore.endpoint %s를 안전한 endpoint %s로 변환", async (endpointSource, endpoint) => {
+    const send = vi.fn().mockResolvedValueOnce({ queryId: "q" }).mockResolvedValueOnce({
+      status: "Complete", results: [[
+        { field: "fatalCount", value: "0" }, { field: "service", value: "example-service" },
+        { field: "category", value: "api" }, { field: "provider", value: "internal" },
+        { field: "operation", value: "http.server.request.completed" }, { field: "endpointSource", value: endpointSource },
+        { field: "errorCode", value: "API_ERROR" }, { field: "failureCount", value: "1" },
+        { field: "firstSeen", value: "2030-01-13T16:00:00Z" },
+        { field: "lastSeen", value: "2030-01-13T17:00:00Z" }
+      ]]
+    });
+    const reader = new CloudWatchLogsReader({ send } as never, ["/example/app"]);
+
+    await expect(reader.readEvents(windowForReportDate("2030-01-14")))
+      .resolves.toEqual([expect.objectContaining({ endpoint })]);
   });
 
   it("queryId 누락과 실패 상태를 거부", async () => {
@@ -61,7 +90,7 @@ describe("CloudWatch Logs 어댑터", () => {
     const result = (fatalCount: string, failureCount = "2") => [[
       { field: "fatalCount", value: fatalCount }, { field: "service", value: "example-service" },
       { field: "category", value: "database" }, { field: "provider", value: "internal" },
-      { field: "operation", value: "read_items" }, { field: "endpoint", value: "/redacted" },
+      { field: "operation", value: "read_items" }, { field: "endpointSource", value: "/redacted" },
       { field: "errorCode", value: "QUERY_TIMEOUT" }, { field: "failureCount", value: failureCount },
       { field: "firstSeen", value: "2030-01-13T16:00:00Z" },
       { field: "lastSeen", value: "2030-01-13T17:00:00Z" }

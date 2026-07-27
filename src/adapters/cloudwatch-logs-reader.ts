@@ -10,11 +10,11 @@ export const CLOUDWATCH_QUERY = `fields @timestamp,
   regex_replace(coalesce(\`error.classification\`, error_classification, "unclassified-error"), "[^A-Za-z0-9._:-]", "_") as category,
   regex_replace(coalesce(\`integration.name\`, integration_name, "internal"), "[^A-Za-z0-9._:-]", "_") as provider,
   regex_replace(coalesce(\`event.name\`, event_name, "unclassified-operation"), "[^A-Za-z0-9._:-]", "_") as operation,
-  "/redacted" as endpoint,
+  if(\`aspnetcore.endpoint\` like /^([A-Za-z][A-Za-z0-9_]*\\.)*Controllers\\.[A-Za-z][A-Za-z0-9_]{0,63}Controller\\.[A-Za-z][A-Za-z0-9_]{0,63} \\([A-Za-z][A-Za-z0-9_.-]{0,63}\\)$/ or \`aspnetcore.endpoint\` = "/chatHub", \`aspnetcore.endpoint\`, "/redacted") as endpointSource,
   regex_replace(coalesce(\`error.classification\`, error_classification, "UNCLASSIFIED_ERROR"), "[^A-Za-z0-9._:-]", "_") as errorCode,
   coalesce(\`http.response.status_code\`, http_status, 0) as httpStatus
 | filter toupper(@@l) in ["ERROR", "FATAL"] or ispresent(\`error.classification\`) or ispresent(error_classification) or ispresent(\`integration.failure\`) or ispresent(integration_failure)
-| stats count(*) as failureCount, sum(if(toupper(@@l) = "FATAL", 1, 0)) as fatalCount, min(@timestamp) as firstSeen, max(@timestamp) as lastSeen by service, category, provider, operation, endpoint, errorCode, httpStatus
+| stats count(*) as failureCount, sum(if(toupper(@@l) = "FATAL", 1, 0)) as fatalCount, min(@timestamp) as firstSeen, max(@timestamp) as lastSeen by service, category, provider, operation, endpointSource, errorCode, httpStatus
 | sort fatalCount desc, failureCount desc
 | limit 10000`;
 
@@ -57,10 +57,18 @@ function parseResult(fields: readonly { field?: string | undefined; value?: stri
     level: fatalCount > 0 ? "fatal" : "error",
     service: required(values.service, "service"), category: required(values.category, "category"),
     provider: required(values.provider, "provider"), operation: required(values.operation, "operation"),
-    endpoint: required(values.endpoint, "endpoint"), errorCode: required(values.errorCode, "errorCode"),
+    endpoint: safeEndpoint(values.endpointSource), errorCode: required(values.errorCode, "errorCode"),
     ...(Number.isInteger(httpStatus) && httpStatus >= 100 && httpStatus <= 599 ? { httpStatus } : {}), count,
     firstSeenKst: toKst(values.firstSeen), lastSeenKst: toKst(values.lastSeen)
   };
+}
+
+function safeEndpoint(value: string | undefined): string {
+  if (!value) return "/redacted";
+  const controllerAction = /^(?:[A-Za-z][A-Za-z0-9_]*\.)*Controllers\.([A-Za-z][A-Za-z0-9_]{0,63})Controller\.([A-Za-z][A-Za-z0-9_]{0,63}) \([A-Za-z][A-Za-z0-9_.-]{0,63}\)$/.exec(value);
+  if (controllerAction) return `/${controllerAction[1]}/${controllerAction[2]}`;
+  if (value === "/chatHub") return value;
+  return "/redacted";
 }
 
 function required(value: string | undefined, name: string): string {

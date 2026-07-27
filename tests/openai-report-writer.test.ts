@@ -24,6 +24,11 @@ describe("OpenAI 배치 리포트 검증", () => {
     const output = await writer.write(incidents);
     expect(output).toHaveLength(3);
     expect(output[0]).toContain(`${incidents[0]!.count}건`);
+    expect(output[0]).toContain(`*⚠️ Warning · example-service · ${incidents[0]!.operation} 오류*`);
+    expect(output[0]).toContain(`> 동일한 구조화 오류 *${incidents[0]!.count}건* 발생`);
+    expect(output[0]).toContain("*요청 경로*  `/v1/resources`");
+    expect(output[0]).toContain("*문제*  ");
+    expect(output[0]).toContain("_근거: 동일한 구조화 오류");
     expect(create).toHaveBeenCalledTimes(1);
     expect(JSON.parse(create.mock.calls[0]?.[0].input)).toHaveLength(3);
     expect(create.mock.calls[0]?.[0].instructions).toContain("가설");
